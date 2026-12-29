@@ -45,7 +45,7 @@ label{display:flex;align-items:center;gap:8px;min-height:38px}
 input{accent-color:var(--red)}input[type=checkbox]{width:18px;height:18px;margin:0}
 details{width:100%}summary{cursor:pointer;color:var(--dim);padding:6px 0;width:max-content}
 #set{display:flex;flex-wrap:wrap;gap:6px 24px;padding-top:4px}#set input[type=range]{width:110px}
-#set input[type=number]{width:74px;background:var(--panel);border:1px solid #5a5160;border-radius:7px;padding:6px 8px;font-size:16px}
+#set select{background:var(--panel);border:1px solid #5a5160;border-radius:7px;padding:6px 8px;font-size:16px;min-height:38px}#set input[type=number]{width:82px;background:var(--panel);border:1px solid #5a5160;border-radius:7px;padding:6px 8px;font-size:16px}
 #set p{margin:0;color:var(--dim);width:100%;font-size:13px}
 aside{grid-area:g;overflow:auto;padding:0 20px 16px 8px}
 h3{font-size:15px;margin:0 0 2px;font-weight:700}aside p{margin:0 0 8px;color:var(--dim);font-size:13px}
@@ -82,11 +82,11 @@ footer{color:var(--dim);font-size:13px;padding-top:14px}
   <details><summary>Sound, timing and artwork</summary><div id="set">
    <label>Music <input type="range" id="mus" min="0" max="100"></label>
    <label>Hits <input type="range" id="hit" min="0" max="100"></label>
-   <label><input type="checkbox" id="guide">Play every note for me</label>
+   <label>Hit sounds <select id="snd"><option value="">Automatic</option><option value="tap">When I tap</option><option value="song">In time with the song</option><option value="off">Off</option></select></label>
    <label><input type="checkbox" id="metro">Metronome</label>
-   <label>Timing shift <input type="number" id="off" min="-400" max="400" step="1"> ms</label>
+   <label>Audio delay <input type="number" id="off" min="0" max="500" step="5" placeholder="auto"> ms</label><button class="alt" id="calb">Calibrate headphones</button>
    <label><input type="checkbox" id="artw">Show artwork</label>
-   <p>If you always read late, raise the timing shift. Wireless headphones often need 100 to 250 ms. Slower speeds lower the pitch.</p></div></details>
+   <p>Raise the audio delay if the song sounds later than the dots, or press the right and left arrow keys while playing. On wireless headphones, automatic hit sounds play in time with the song, because a sound sent when you tap always arrives late. Slower speeds lower the pitch.</p></div></details>
  </div>
 </main>
 <aside><h3 id="gt"></h3><p id="gd"></p>
@@ -118,7 +118,7 @@ const mmss=t=>{t=Math.round(t/1000);return(t/60|0)+':'+String(t%60).padStart(2,'
 for(const s of S)s.n=N.filter(n=>n.bi>=s.a&&n.bi<s.b&&n.k<2).length;
 // ---------- saved settings ----------
 const load=(k,d)=>{try{return Object.assign(d,JSON.parse(localStorage.getItem(k)||'{}'))}catch{return d}},save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
-const cfg=load('fitd:cfg',{sec:0,rate:100,view:0,loop:true,mus:70,hit:55,guide:false,metro:false,off:0,art:true,keys:['KeyZ','KeyX']}),best=load('fitd:best',{});
+const cfg=load('fitd:cfg',{sec:0,rate:100,view:0,loop:true,mus:70,hit:55,snd:'',metro:false,lag:null,art:true,keys:['KeyZ','KeyX']}),best=load('fitd:best',{});
 let sec=S[cfg.sec]||S[0],sel={a:sec.a,b:sec.b},gsec=null,res={},els={},run=null,last=null,hist=[],bind=-1,buf=null,shift=0,ctx,D=null,fail='';
 // ---------- audio ----------
 const bytes=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
@@ -140,9 +140,33 @@ async function decode(){try{
  let rr=0;for(let i=0;i<M;i+=2)rr+=ref[i]**2;window.__align={lag:bl,corr:bs/Math.sqrt(rr)};
  shift=(window.__align.corr>.8?bl/44100:0)+.0125;buf=b;card()
 }catch(e){fail='The song could not be decoded in this browser. Try Chrome or Edge.';console.error(e);card()}}
+// ---------- audio delay: one total number, from sending a sound to hearing it ----------
+// Browsers often leave out the Bluetooth part of the delay, so their figure is only the starting guess.
+const auto=()=>ctx?(ctx.outputLatency||ctx.baseLatency||.02)*1000:20,lagMs=()=>cfg.lag??auto(),snd=()=>cfg.snd||(lagMs()>60?'song':'tap');let toast=0;
+function setLag(x){cfg.lag=x===null?null:clamp(Math.round(x),0,500);$('off').value=cfg.lag??'';save('fitd:cfg',cfg);toast=performance.now()}
+// Calibration: tap along to a click, then check by eye that dots and clicks meet.
+let cal=null;const GAP=600,NEED=16;
+function calibrate(){stop(true);if(!ctx)wire();ctx.resume();const out=ctx.createGain();out.gain.value=.8;out.connect(ctx.destination);cal={c0:ctx.currentTime+.6,out,e:[],next:0,check:false};D=null;sync();card()}
+function endCal(){if(!cal)return;cal.out.disconnect();cal=null}
+function calStep(){while(cal.c0+cal.next*GAP/1000<ctx.currentTime+.8){const s=ctx.createBufferSource();s.buffer=smp.hi;s.connect(cal.out);s.start(cal.c0+cal.next++*GAP/1000)}if(!cal.check&&cal.next>48){endCal();calCard('idle')}}
+function calTap(ts){if(cal.check)return;const now=performance.now(),t=((Math.abs(now-ts)<250?ts:now)/1000+D-cal.c0)*1000;if(t<4*GAP-60)return;
+ cal.e.push(((t+60)%GAP+GAP)%GAP-60);if(cal.e.length<NEED){card();return}
+ const e=[...cal.e].sort((a,b)=>a-b),mid=(e[7]+e[8])/2,k=e.filter(x=>Math.abs(x-mid)<70),m=mean(k),sd=Math.sqrt(mean(k.map(x=>(x-m)**2)));
+ if(k.length<12||sd>40){endCal();calCard('bad');return}cal.check=true;last=null;setLag(m);card()}
+function nudge(d){setLag(lagMs()+d);if(cal)card()}
+function calCard(st){const c=$('card');c.textContent='';const add=(t,x,k)=>{const e=document.createElement(t);e.textContent=x;if(k)e.className=k;c.append(e)},row=document.createElement('div');row.className='row';
+ const btn=(x,k,f)=>{const b=document.createElement('button');b.className=k;b.textContent=x;b.onclick=f;row.append(b)};
+ if(st){add('h2',st==='idle'?'Not enough taps':'Those taps were uneven');add('p','Nothing was changed. Tap once per click and keep it steady.');btn('Try again','go',calibrate);btn('Set it by eye','alt',()=>{calibrate();cal.check=true;card()});btn('Cancel','alt',()=>card())}
+ else if(cal.check){add('h2','Now check it by eye');add('div',Math.round(lagMs())+' ms','big');add('p','Watch the dots below. Each one should hit the ring exactly when you hear the click. If not, press what you hear:');
+  btn('Click comes late','alt',()=>nudge(10));btn('Click comes early','alt',()=>nudge(-10));btn('In sync','go',()=>{endCal();card()})}
+ else{add('h2','Tap along to the click');add('div',cal.e.length+' / '+NEED,'big');add('p','Listen to four clicks, then tap once on each one, exactly when you hear it.');btn('Set it by eye instead','alt',()=>{cal.check=true;card()});btn('Cancel','alt',()=>{endCal();card()})}
+ c.append(row)}
+function calLane(y0,h){const v=(performance.now()/1000+D-cal.c0)*1000-lagMs(),hx=W/2,y=y0+h*.5,px=.3;g.fillStyle='rgba(15,13,19,.94)';g.fillRect(0,y0,W,h);
+ for(let i=Math.max(0,Math.floor((v-hx/px)/GAP));i*GAP<v+hx/px+GAP;i++){disc(hx+(i*GAP-v)*px,y,13);g.fillStyle=i*GAP<v?'#5a5160':'#f3e9da';g.fill()}
+ const ph=((v%GAP)+GAP)%GAP,a=v>-20?clamp(1-ph/160,0,1):0;disc(hx,y,22);g.strokeStyle='#f3e9da';g.lineWidth=3;g.stroke();if(a){g.globalAlpha=a*.75;g.fillStyle='#efd6a4';g.fill();g.globalAlpha=1}}
 // ---------- run ----------
-const sync=()=>{const d=ctx.currentTime-(ctx.outputLatency||ctx.baseLatency||0)-performance.now()/1000;D=D===null||Math.abs(d-D)>.04?d:D+(d-D)*.03};
-const at=ms=>(ms/1000+D-run.c0)*run.rate*1000-BAR-cfg.off*run.rate;
+const sync=()=>{const d=ctx.currentTime-performance.now()/1000;D=D===null||Math.abs(d-D)>.04?d:D+(d-D)*.03};
+const at=ms=>(ms/1000+D-run.c0)*run.rate*1000-BAR-lagMs()*run.rate;
 function base(){const t0=bar(sel.a);return N.filter(n=>n.bi>=sel.a&&n.bi<sel.b).map(n=>({n,v:n.t-t0}))}
 function pass(r){const k=r.gen++;r.P[k]={n:0,j:{300:0,100:0,50:0,0:0},e:[],left:0,bars:{}};for(const q of r.base){r.Q.push({n:q.n,v:q.v+k*r.L,k,s:q.n.k===2?'spin':null});if(q.n.k<2)r.P[k].left++,r.P[k].n++}}
 function start(listen){if(!buf)return;stop(true);if(!ctx)wire();ctx.resume();
@@ -153,7 +177,7 @@ function start(listen){if(!buf)return;stop(true);if(!ctx)wire();ctx.resume();
  src.connect(fade).connect(mg);src.start(c0,pos(t0-BAR));
  run={c0,rate,loop,listen,src,fade,L:t1-t0,base:base(),Q:[],P:[],gen:0,head:0,sch:0,beat:-4,combo:0,ticks:[],pops:[],nodes:new Set,tap:-1e9};
  D=null;sync();pass(run);res={};last=null;hist=[];document.body.classList.add('run');showGrid(sec.full?secOf(sel.a):sec);stats();$('play').textContent='Stop';if(document.activeElement)document.activeElement.blur()}
-function stop(quiet){if(!run)return;const r=run;run=null;const t=ctx.currentTime;r.fade.gain.cancelScheduledValues(t);r.fade.gain.setTargetAtTime(0,t,.02);r.src.stop(t+.15);for(const s of r.nodes)try{s.stop()}catch{}
+function stop(quiet){endCal();if(!run)return;const r=run;run=null;const t=ctx.currentTime;r.fade.gain.cancelScheduledValues(t);r.fade.gain.setTargetAtTime(0,t,.02);r.src.stop(t+.15);for(const s of r.nodes)try{s.stop()}catch{}
  document.body.classList.remove('run');$('play').textContent='Start';if(!r.listen){const p=r.P.findLast(p=>p.done)||(r.P[0]&&r.P[0].e.length+r.P[0].j[0]>7?r.P[0]:null);if(p)last=p}if(!quiet)card(),stats()}
 const score=p=>{const n=p.j[300]+p.j[100]+p.j[50]+p.j[0];return n?(300*p.j[300]+100*p.j[100]+50*p.j[50])/(300*n)*100:0};
 const mean=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:0,ur=a=>{const m=mean(a);return Math.sqrt(mean(a.map(x=>(x-m)**2)))*10};
@@ -162,16 +186,16 @@ function judge(q,s,err,v){q.s=s;q.at=v;const r=run,p=r.P[q.k];if(r.listen)return
  if(!p.left){p.done=true;last=p;hist.push(score(p));if(hist.length>12)hist.shift();
   if(sel.a===sec.a&&sel.b===sec.b){const k=sec.id+'@'+cfg.rate;if(score(p)>(best[k]||0)){best[k]=Math.round(score(p)*10)/10;save('fitd:best',best);navs()}}}
  stats(p)}
-function tap(ts,i){const el=$('k'+i);el.classList.add('on');setTimeout(()=>el.classList.remove('on'),90);if(!run||D===null)return;const now=performance.now(),v=at(Math.abs(now-ts)<250?ts:now),r=run;r.tap=v;if(r.listen)return;
+function tap(ts,i){const el=$('k'+i);el.classList.add('on');setTimeout(()=>el.classList.remove('on'),90);if(cal&&D!==null){calTap(ts);return}if(!run||D===null)return;const now=performance.now(),v=at(Math.abs(now-ts)<250?ts:now),r=run;r.tap=v;if(r.listen)return;const pk=r.P[Math.max(0,Math.floor(v/r.L))];if(pk)pk.x=(pk.x||0)+1;
  sweep(v);let i1=r.head;const nx=i=>{while(i<r.Q.length&&r.Q[i].s!==null)i++;return r.Q[i]};let q=nx(i1);if(!q)return;let e=v-q.v;
  if(e>68){const q2=nx(r.Q.indexOf(q,i1)+1);if(q2&&Math.abs(v-q2.v)<e){judge(q,0,0,v);q=q2;e=v-q.v}}
  const a=Math.abs(e);if(a>=110){r.ticks.push({err:0,s:-1,v});return}
- judge(q,a<26?300:a<68?100:50,e,v);if(!cfg.guide)hitsound(q.n)}
+ judge(q,a<26?300:a<68?100:50,e,v);if(snd()==='tap')hitsound(q.n)}
 function sweep(v){const r=run;while(r.head<r.Q.length){const q=r.Q[r.head];if(q.s===null){if(r.listen){if(q.v>v)break;judge(q,300,0,q.v)}else{if(v-q.v<110)break;judge(q,0,0,v)}}r.head++}}
-function schedule(v){const r=run,ahead=v+cfg.off*r.rate+300*r.rate+(ctx.outputLatency||0)*1000,when=x=>r.c0+(x+BAR)/1000/r.rate;
- while(r.sch<r.Q.length&&r.Q[r.sch].v<ahead){const q=r.Q[r.sch++];if((r.listen||cfg.guide)&&q.n.k<2)hitsound(q.n,when(q.v))}
+function schedule(v){const r=run,ahead=v+(lagMs()+300)*r.rate,when=x=>r.c0+(x+BAR)/1000/r.rate;
+ while(r.sch<r.Q.length&&r.Q[r.sch].v<ahead){const q=r.Q[r.sch++];if((r.listen||snd()==='song')&&q.n.k<2)hitsound(q.n,when(q.v))}
  while(r.beat*B<ahead){const b=r.beat++;if((b<0||cfg.metro)&&(r.loop||b*B<r.L))play1(b%4?smp.lo:smp.hi,when(b*B),b<0?.9:.6)}}
-function frame(){requestAnimationFrame(frame);let v=0;if(run){sync();v=at(performance.now());const r=run;if(r.loop&&v>r.gen*r.L-6000)pass(r);schedule(v);sweep(v);
+function frame(){requestAnimationFrame(frame);let v=0;if(cal){sync();calStep()}if(run){sync();v=at(performance.now());const r=run;if(r.loop&&v>r.gen*r.L-6000)pass(r);schedule(v);sweep(v);
   if(r.head>600){r.Q.splice(0,r.head-100);r.sch-=r.head-100;r.head=100}
   if(!r.loop&&v>r.L+150){stop();v=0}else head(v)}
  draw(v)}
@@ -189,7 +213,8 @@ function draw(v){g.clearRect(0,0,W,H);if(!W)return;const strip=100,top=H-strip-(
   meter(v,cfg.view?H-24:H-strip-22);font(26,700);g.textBaseline='alphabetic';g.textAlign='left';g.fillStyle='#f3e9da';
   if(!run.listen){const p=run.P.findLast(p=>p.e.length+p.j[0]);g.fillText(run.combo+'x',16,36);font(15);g.fillStyle='#c9bebc';g.fillText(p?score(p).toFixed(1)+'%':'',16,58)}else{font(16);g.fillText('Listening',16,32)}
   if(cfg.view===2){const a=clamp(1-(v-run.tap)/220,0,1);disc(W/2,H/2,46+a*8);g.strokeStyle='rgba(239,214,164,'+(.18+a*.8)+')';g.lineWidth=3;g.stroke()}}
- if(!cfg.view||!run)lane(v,Q,i0,H-strip,strip)}
+ if(cal&&cal.check)calLane(H-strip,strip);else if(!cfg.view||!run)lane(v,Q,i0,H-strip,strip);
+ const ta=clamp(2-(performance.now()-toast)/700,0,1);if(run&&toast&&ta){g.globalAlpha=ta;font(16);g.textAlign='center';g.textBaseline='alphabetic';g.fillStyle='#efd6a4';g.fillText('Audio delay '+Math.round(lagMs())+' ms',W/2,32);g.globalAlpha=1}}
 function field(v,Q,i0,h){const s=Math.min((W-20)/590,(h-12)/462),ox=(W-512*s)/2,oy=(h-384*s)/2,r=36.48*s;let i1=i0;while(i1<Q.length&&Q[i1].v<v+PRE)i1++;
  for(let i=i1-1;i>=i0;i--){const q=Q[i],n=q.n,x=ox+n.x*s,y=oy+n.y*s,dt=q.v-v,c=cfg.view?COMBO[n.combo%4]:SNAP[n.snap];let a=clamp((PRE-dt)/400,0,1);
   if(n.k===2){if(-dt<n.dur){disc(ox+256*s,oy+192*s,Math.max(4,170*s*(1+dt/n.dur)));g.strokeStyle='#aaa0a6';g.lineWidth=3;g.globalAlpha=dt>0?a:1;g.stroke();g.globalAlpha=1;font(14);g.fillStyle='#aaa0a6';g.textAlign='center';g.fillText('spin, not judged',W/2,oy+192*s)}continue}
@@ -234,35 +259,39 @@ const tmg=m=>Math.abs(m)<1?'on time':Math.abs(m).toFixed(0)+' ms '+(m>0?'late':'
 function stats(p=last){const e=p?p.e:[],f=(a,b)=>'<div><strong>'+a+'</strong><span>'+b+'</span></div>';$('stats').innerHTML=f(p?score(p).toFixed(1):'–','accuracy %')+f(e.length?(mean(e)>0?'+':'')+mean(e).toFixed(0):'–','average ms')+f(e.length>1?ur(e).toFixed(0):'–','unstable rate');
  $('hist').innerHTML=hist.map(h=>'<i style="height:'+clamp((h-50)*2,4,100)+'%" title="'+h.toFixed(1)+'%"></i>').join('')}
 function weakest(p){if(sel.b-sel.a<3)return null;let w=null;for(let b=sel.a;b<sel.b-1;b++){const x=p.bars[b]||[0,0],y=p.bars[b+1]||[0,0],n=x[1]+y[1];if(n<1200)continue;const s=(x[0]+y[0])/n;if(!w||s<w.s)w={b,s}}return w&&w.s<.97?w:null}
-function card(){const c=$('card'),n=sel.b-sel.a,o=secOf(sel.a),whole=sel.a===sec.a&&sel.b===sec.b;c.textContent='';const add=(t,x,k)=>{const e=document.createElement(t);e.textContent=x;if(k)e.className=k;c.append(e);return e};
+function card(){if(cal){calCard();return}const c=$('card'),n=sel.b-sel.a,o=secOf(sel.a),whole=sel.a===sec.a&&sel.b===sec.b;c.textContent='';const add=(t,x,k)=>{const e=document.createElement(t);e.textContent=x;if(k)e.className=k;c.append(e);return e};
  const row=document.createElement('div');row.className='row';const btn=(x,k,f)=>{const b=document.createElement('button');b.className=k;b.textContent=x;b.onclick=f;row.append(b);return b};
  const p=last,lab=whole?sec.name:n===1?'Bar '+(sel.a-o.a+1):'Bars '+(sel.a-o.a+1)+' to '+(sel.b-o.a);
  if(p){add('h2',lab+(p.done?'':', unfinished'));add('div',score(p).toFixed(1)+'%','big');add('p',p.j[0]+(p.j[0]===1?' miss, ':' misses, ')+(p.e.length?'average '+tmg(mean(p.e))+', unstable rate '+ur(p.e).toFixed(0):'no taps landed'))}
  else{add('h2',lab);add('p',whole?sec.d:'Loops until you stop it.');add('p',fail||'Tap with '+kn(0)+' and '+kn(1)+', or click. Space starts and stops.')}
  const s=btn(buf?(p?'Go again':'Start'):fail?'Unavailable':'Loading song…','go',()=>start(false));s.disabled=!buf;
  if(p){const w=weakest(p),a=w&&secOf(w.b);if(a&&w.b+2<=a.b){btn((sec.full?'Drill '+mmss(bar(a.a))+', bars ':'Drill bars ')+(w.b-a.a+1)+' to '+(w.b-a.a+2),'alt',()=>{setSel(w.b,w.b+2);start(false)})}
-  const m=mean(p.e);if(p.e.length>=15&&Math.abs(m)>=8)btn('Shift timing by '+Math.round(m)+' ms','alt',e=>{cfg.off=clamp(Math.round(cfg.off+m),-400,400);$('off').value=cfg.off;save('fitd:cfg',cfg);e.target.textContent='Shifted to '+cfg.off+' ms';e.target.disabled=true})}
+  const m=mean(p.e),lost=score(p)<65&&(p.x||0)>(p.e.length+p.j[0])*.5;if(lost)btn('Taps not lining up? Calibrate','alt',calibrate);else if(p.e.length>=15&&Math.abs(m)>=8)btn('Adjust delay by '+(m>0?'+':'')+Math.round(m)+' ms','alt',e=>{setLag(lagMs()+m);e.target.textContent='Audio delay is now '+cfg.lag+' ms';e.target.disabled=true})}
  c.append(row);$('play').disabled=$('listen').disabled=!buf}
 function navs(){$('nav').innerHTML=S.map(s=>'<button data-s="'+s.id+'" aria-current="'+(s===sec)+'"><time>'+(s.full?'All':mmss(bar(s.a)))+'</time><span>'+s.name+'</span><small>'+s.n+' notes'+(best[s.id+'@'+cfg.rate]?', best '+best[s.id+'@'+cfg.rate]+'%':'')+'</small></button>').join('')}
 $('nav').onclick=e=>{const b=e.target.closest('button');if(!b)return;sec=S[b.dataset.s];cfg.sec=sec.id;save('fitd:cfg',cfg);setSel(sec.a,sec.b);navs()};
 function seg(id,items,key){const d=()=>{$(id).innerHTML=items.map(([v,t])=>'<button data-v="'+v+'" aria-pressed="'+(cfg[key]===v)+'">'+t+'</button>').join('')};d();$(id).onclick=e=>{const b=e.target.closest('button');if(!b)return;cfg[key]=+b.dataset.v;save('fitd:cfg',cfg);d();if(key==='rate'){const was=run&&!run.listen,ls=run&&run.listen;if(run){stop(true);start(ls&&!was)}navs()}}}
 seg('rate',[[50,'50%'],[75,'75%'],[90,'90%'],[100,'100%'],[110,'110%']],'rate');seg('view',[[0,'Timeline'],[1,'Map only'],[2,'Ear only']],'view');
-for(const [id,k] of [['loop','loop'],['guide','guide'],['metro','metro'],['artw','art']]){$(id).checked=cfg[k];$(id).onchange=e=>{cfg[k]=e.target.checked;save('fitd:cfg',cfg);document.body.classList.toggle('plain',!cfg.art);if(k==='loop'&&run){const l=run.listen;stop(true);start(l)}}}
-for(const [id,k] of [['mus','mus'],['hit','hit'],['off','off']]){$(id).value=cfg[k];$(id).oninput=e=>{cfg[k]=clamp(+e.target.value||0,-400,400);vol();save('fitd:cfg',cfg)}}
+for(const [id,k] of [['loop','loop'],['metro','metro'],['artw','art']]){$(id).checked=cfg[k];$(id).onchange=e=>{cfg[k]=e.target.checked;save('fitd:cfg',cfg);document.body.classList.toggle('plain',!cfg.art);if(k==='loop'&&run){const l=run.listen;stop(true);start(l)}}}
+for(const k of ['mus','hit']){$(k).value=cfg[k];$(k).oninput=e=>{cfg[k]=+e.target.value;vol();save('fitd:cfg',cfg)}}
+$('snd').value=cfg.snd;$('snd').onchange=e=>{cfg.snd=e.target.value;save('fitd:cfg',cfg);e.target.blur()};
+$('off').value=cfg.lag??'';$('off').onchange=e=>setLag(e.target.value===''?null:+e.target.value);
 document.body.classList.toggle('plain',!cfg.art);$('art').style.backgroundImage='url('+DATA.bg+')';
-$('play').onclick=()=>run?stop():start(false);$('listen').onclick=()=>start(true);
+$('play').onclick=()=>run?stop():start(false);$('listen').onclick=()=>start(true);$('calb').onclick=()=>{calibrate();$('stage').scrollIntoView({block:'nearest'})};
 // ---------- input ----------
 const kn=i=>cfg.keys[i].replace(/^(Key|Digit)/,'').replace('Semicolon',';').replace('Comma',',').replace('Period','.').replace('Slash','/'),keys=()=>[0,1].forEach(i=>{$('k'+i).textContent=bind===i?'press a key':kn(i);$('k'+i).classList.toggle('set',bind===i)});
 [0,1].forEach(i=>$('k'+i).onclick=()=>{if(run)return;bind=bind===i?-1:i;keys()});
 addEventListener('keydown',e=>{if(bind>=0){e.preventDefault();if(e.code&&e.code!=='Space'&&e.code!=='Escape'&&e.code!==cfg.keys[1-bind]){cfg.keys[bind]=e.code;save('fitd:cfg',cfg)}bind=-1;keys();card();return}
  if(e.metaKey||e.ctrlKey||e.altKey)return;const i=cfg.keys.indexOf(e.code),typing=e.target.type==='number';
  if(i>=0&&!typing){e.preventDefault();if(!e.repeat)tap(e.timeStamp,i);return}
- if(e.code==='Escape'&&run){stop();return}
- if(e.code==='Space'&&!typing&&(run||!/^(BUTTON|SUMMARY|INPUT)$/.test(document.activeElement.tagName))){e.preventDefault();if(!e.repeat)run?stop():start(false)}});
-let mb=0;$('stage').addEventListener('pointerdown',e=>{if(!run)return;e.preventDefault();tap(e.timeStamp,e.pointerType==='mouse'?(e.button?1:0):(mb^=1))});$('stage').addEventListener('contextmenu',e=>run&&e.preventDefault());
+ if((e.code==='ArrowLeft'||e.code==='ArrowRight')&&(run||cal&&cal.check)&&!/^(INPUT|SELECT)$/.test(e.target.tagName||'')){e.preventDefault();nudge(e.code==='ArrowRight'?5:-5);return}
+ if(e.code==='Escape'&&(run||cal)){if(cal){endCal();card()}else stop();return}
+ if(e.code==='Space'&&cal){e.preventDefault();if(!e.repeat)tap(e.timeStamp,0);return}
+ if(e.code==='Space'&&!typing&&(run||!/^(BUTTON|SUMMARY|INPUT|SELECT)$/.test(document.activeElement.tagName))){e.preventDefault();if(!e.repeat)run?stop():start(false)}});
+let mb=0;$('stage').addEventListener('pointerdown',e=>{if(!run&&!cal||cal&&e.target.closest('button'))return;e.preventDefault();tap(e.timeStamp,e.pointerType==='mouse'?(e.button?1:0):(mb^=1))});$('stage').addEventListener('contextmenu',e=>run&&e.preventDefault());
 addEventListener('click',e=>{if(e.detail&&/^(BUTTON|SUMMARY)$/.test(document.activeElement?.tagName))document.activeElement.blur();else if(e.detail&&document.activeElement?.type==='checkbox')document.activeElement.blur()});
-addEventListener('blur',()=>run&&stop());document.addEventListener('visibilitychange',()=>document.hidden&&run&&stop());
-window.__t={state:()=>({run,D,shift,buf,ctx,cfg,sel,last,N}),at,tap,start,stop};
+const away=()=>{if(cal){endCal();card()}else if(run)stop()};addEventListener('blur',away);document.addEventListener('visibilitychange',()=>document.hidden&&away());
+window.__t={state:()=>({run,cal,last,D,shift,buf,ctx,cfg,sel,N}),at,tap,start,stop};
 keys();navs();showGrid(sec);stats();card();requestAnimationFrame(frame);
 addEventListener('DOMContentLoaded',()=>setTimeout(decode,60));
 }
